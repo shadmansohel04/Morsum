@@ -5,9 +5,8 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/APP.png",
-    "scheme": "Morsum",
+    "scheme": "morsum",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.shadman2354.morsum",
@@ -41,8 +40,7 @@
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/APP.png",
         "backgroundColor": "#ffffff"
-      },
-      "edgeToEdgeEnabled": true
+      }
     },
     "web": {
       "bundler": "metro",

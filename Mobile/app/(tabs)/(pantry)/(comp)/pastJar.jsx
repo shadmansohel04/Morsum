@@ -3,6 +3,8 @@ import { View, Text, StyleSheet, Pressable, Dimensions, useColorScheme } from 'r
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { DARKTHEME, LIGHTTHEME } from '../../../../constants/Colors';
+import { getDaysInMonth } from '../../../../constants/dateHelper';
+import { usePressGuard } from '../../../../hooks/usePressGuard';
 
 const { width } = Dimensions.get('window');
 
@@ -10,32 +12,36 @@ const RADII = {
   lg: 24,
 };
 
-function handler(days, month){
-  const perc = Math.round((days / 31) * 100)
-  const completed = perc >= 100
-  return [perc, completed]
+function handler(days, month, year) {
+  const totalDays = getDaysInMonth(month, year);
+  const perc = Math.max(0, Math.min(100, Math.round((days / totalDays) * 100)));
+  const completed = perc >= 100;
+  return [perc, completed];
 }
 
 export default function CompletedJarCard({ jar }) {
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isdark);
-  
-  const [perc, completed] = handler(jar.days, jar.month);
+
+  const [perc, completed] = handler(jar.days, jar.month, jar.year);
   const colors = completed ? ['#4a5c39', '#2d3a1f'] : ['#5c3a2a', '#3a2015'];
   const router = useRouter();
+  const guardPress = usePressGuard();
 
   return (
     <Pressable
-      onPress={()=>{router.push({
-        pathname: "oneMonth",
-        params: {
-          data: JSON.stringify({
-            month: jar.month,
-            year: jar.year
-          })
-        }
-      })}}
+      onPress={guardPress(() => {
+        router.push({
+          pathname: "/(tabs)/(pantry)/(comp)/oneMonth",
+          params: {
+            data: JSON.stringify({
+              month: jar.month,
+              year: jar.year
+            })
+          }
+        });
+      })}
       style={({ pressed }) => [
         styles.gridItem, 
         pressed && { transform: [{ scale: 0.98 }] }
@@ -58,7 +64,7 @@ export default function CompletedJarCard({ jar }) {
         <Text style={styles.jarMonthText}>{jar.month} {jar.year}</Text>
         <Text style={[
           styles.jarDaysText, 
-          jar.isComplete ? styles.textSuccess : styles.textMuted
+          completed ? styles.textSuccess : styles.textMuted
         ]}>
           {jar.days} Days
         </Text>

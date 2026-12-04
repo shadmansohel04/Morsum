@@ -3,6 +3,7 @@ import { View, Text, StyleSheet, Animated, Easing, Pressable, useColorScheme } f
 import { LinearGradient } from "expo-linear-gradient";
 import { useRouter } from "expo-router";
 import { DARKTHEME, LIGHTTHEME } from '../../../../constants/Colors';
+import { usePressGuard } from '../../../../hooks/usePressGuard';
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 
@@ -17,10 +18,12 @@ export default function AnimatedHeroJar({
   const styles = createStyles(THEME, isdark);
 
   const [boxH, setBoxH] = useState(0);
-  const normalized = clamp(filled, 0, total) / total;
+  const safeTotal = total > 0 ? total : 31;
+  const normalized = clamp(filled, 0, safeTotal) / safeTotal;
   const waterH = boxH * normalized;
-  const isComplete = filled >= total;
+  const isComplete = filled >= safeTotal;
   const router = useRouter();
+  const guardPress = usePressGuard();
 
   const particles = useMemo(() => {
     return Array.from({ length: 7 }).map((_, i) => {
@@ -95,6 +98,10 @@ export default function AnimatedHeroJar({
     });
 
     return () => {
+      loops.forEach(({ yLoop, xLoop }) => {
+        yLoop.stop();
+        xLoop.stop();
+      });
       anim.forEach((a) => {
         a.x.stopAnimation();
         a.y.stopAnimation();
@@ -105,15 +112,17 @@ export default function AnimatedHeroJar({
   return (
     <Pressable 
       style={styles.heroJarContainer}
-      onPress={()=>{router.push({
-        pathname:"oneMonth",
-        params: {
-          data: JSON.stringify({
-            month,
-            year
-          })
-        }
-      })}}
+      onPress={guardPress(() => {
+        router.push({
+          pathname: "/(tabs)/(pantry)/(comp)/oneMonth",
+          params: {
+            data: JSON.stringify({
+              month,
+              year
+            })
+          }
+        });
+      })}
     >
       <View
         style={styles.heroJar}

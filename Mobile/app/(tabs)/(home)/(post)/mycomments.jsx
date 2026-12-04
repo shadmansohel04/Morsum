@@ -1,60 +1,81 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, useColorScheme } from 'react-native';
 import { Image } from 'expo-image';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from "expo-constants";
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { fetchWithTimeout } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 
 export default function ReactionTile({ date }) {
   const [allData, setAll] = useState([]);
   const [first, setFirst] = useState([]);
   const router = useRouter();
+  const guardPress = usePressGuard();
 
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isdark);
 
-  useEffect(() => {
-    const refresh = async () => {
-      try {
-        const jwt = await AsyncStorage.getItem("jwt");
-        const raw = await fetch(`${backendURI}/Post/getPostReactions`, {
-          method: "POST",
-          headers: {
-            "Authorization": jwt,
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({ showdate: date })
-        });
+  useFocusEffect(
+    useCallback(() => {
+      if (!date) return;
 
-        if (!raw.ok) return;
+      const controller = new AbortController();
+      let active = true;
 
-        const response = await raw.json();
-        if (response?.allreactions && response?.first) {
-          setAll(response.allreactions);
-          setFirst(response.first);
+      const refresh = async () => {
+        try {
+          const jwt = await AsyncStorage.getItem("jwt");
+          if (!jwt || !active) return;
+
+          const raw = await fetchWithTimeout(`${backendURI}/Post/getPostReactions`, {
+            method: "POST",
+            headers: {
+              "Authorization": jwt,
+              "Content-Type": "application/json"
+            },
+            body: JSON.stringify({ showdate: date }),
+            signal: controller.signal
+          });
+
+          if (!raw.ok || !active) return;
+
+          const response = await raw.json();
+          if (active && response?.allreactions && response?.first) {
+            setAll(Array.isArray(response.allreactions) ? response.allreactions : []);
+            setFirst(Array.isArray(response.first) ? response.first : []);
+          }
+        } catch (error) {
+          if (error?.name !== "AbortError") {
+            console.log(error);
+          }
         }
-      } catch (error) {
-        console.log(error);
-      }
-    };
-    refresh();
-  }, []);
+      };
 
-  const extraCount = allData.length - first.length;
+      refresh();
+
+      return () => {
+        active = false;
+        controller.abort();
+      };
+    }, [date])
+  );
+
+  const extraCount = Math.max(0, allData.length - first.length);
 
   return (
     <Pressable
-      onPress={() => {
+      onPress={guardPress(() => {
         router.push({
-          pathname: "allComments",
+          pathname: "./allComments",
           params: { data: JSON.stringify(allData) }
         });
-      }}
+      })}
       style={styles.reactionsSection}
     >
       <Text style={styles.sectionHeader}>REACTIONS</Text>
@@ -80,17 +101,32 @@ export default function ReactionTile({ date }) {
         <View style={styles.cardBottom}>
           <View style={styles.avatarsRow}>
             {first.map((each, index) => (
-              <Image
-                key={index}
-                source={{ uri: each.avatarurl }}
-                style={[
-                  styles.avatar,
-                  index > 0 && { marginLeft: -12 }
-                ]}
-              />
+              each.avatarurl ? (
+                <Image
+                  key={index}
+                  source={{ uri: each.avatarurl }}
+                  style={[
+                    styles.avatar,
+                    index > 0 && { marginLeft: -12 }
+                  ]}
+                />
+              ) : (
+                <View
+                  key={index}
+                  style={[
+                    styles.avatar,
+                    styles.avatarFallback,
+                    index > 0 && { marginLeft: -12 }
+                  ]}
+                >
+                  <Text style={styles.avatarFallbackText}>
+                    {each.username ? each.username[0].toUpperCase() : ""}
+                  </Text>
+                </View>
+              )
             ))}
 
-            <View style={[styles.plusBubble, { marginLeft: -12 }]}>
+            <View style={[styles.plusBubble, first.length > 0 && { marginLeft: -12 }]}>
               <Text style={styles.plusText}>+</Text>
             </View>
           </View>
@@ -195,6 +231,18 @@ function createStyles(THEME, isdark) {
       borderRadius: 14,
       borderWidth: 2,
       borderColor: THEME.surface,
+    },
+
+    avatarFallback: {
+      backgroundColor: `${THEME.accent}66`,
+      justifyContent: "center",
+      alignItems: "center",
+    },
+
+    avatarFallbackText: {
+      color: "#fff",
+      fontSize: 11,
+      fontWeight: "700",
     },
 
     plusBubble: {

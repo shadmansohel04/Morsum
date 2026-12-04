@@ -1,5 +1,7 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useRef } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   StyleSheet,
   View,
   Text,
@@ -8,6 +10,7 @@ import {
   TouchableOpacity,
   TextInput,
   Switch,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   useColorScheme
@@ -21,11 +24,10 @@ import {
 
 import { useFocusEffect, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Constants from "expo-constants";
 
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
-
-const backendURI = Constants.expoConfig.extra.backendURI;
+import { safeBack, uploadMealPost } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
 export default function PostMealScreen() {
   const isDark = useColorScheme() === "dark";
@@ -39,11 +41,14 @@ export default function PostMealScreen() {
   const [servings, setServings] = useState('');
   const [isHomemade, setIsHomemade] = useState(true);
   const [imageURI, setImageUri] = useState(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   const [badges, setBadges] = useState([]);
   const [currentBadge, setCurrentBadge] = useState('');
 
   const router = useRouter();
+  const guardPress = usePressGuard();
 
   const handleAddBadge = () => {
     const trimmed = currentBadge.trim();
@@ -58,45 +63,55 @@ export default function PostMealScreen() {
   };
 
   const handlePost = async () => {
+    if (isSubmittingRef.current) return;
+
+    if (!imageURI) {
+      Alert.alert("Missing Photo", "Please take or select a photo before posting.");
+      return;
+    }
+
+    isSubmittingRef.current = true;
+    setIsSubmitting(true);
+    Keyboard.dismiss();
+
     try {
-      const jwt = await AsyncStorage.getItem("jwt");
-
-      const form = new FormData();
-      form.append("frame", {
-        uri: imageURI,
-        name: "image.jpg",
-        type: "image/jpeg"
+      await uploadMealPost({
+        imageURI,
+        isHomemade,
+        rating,
+        description,
+        flavor,
+        servings,
+        prepTime,
+        badges,
       });
 
-      form.append("homemade", isHomemade);
-      form.append("stars", rating);
-      form.append("caption", description);
-      form.append("flavor", flavor);
-
-      if (servings) form.append("quant", servings);
-      if (prepTime) form.append("time", prepTime);
-
-      badges.forEach(b => form.append("badges", b));
-
-      await fetch(`${backendURI}/Post/uploadPost`, {
-        method: "POST",
-        headers: { Authorization: jwt },
-        body: form
-      });
-
-      router.replace("../../");
+      if (router.canDismiss()) {
+        router.dismissAll();
+      } else {
+        router.replace("/(tabs)/(home)");
+      }
     } catch (e) {
       console.log("Post error:", e);
+      isSubmittingRef.current = false;
+      setIsSubmitting(false);
+      Alert.alert("Post Failed", "Could not upload your post. Please try again.");
     }
   };
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
       const load = async () => {
         const photoUri = await AsyncStorage.getItem("currentImage");
-        setImageUri(photoUri);
+        if (active) {
+          setImageUri(photoUri);
+        }
       };
       load();
+      return () => {
+        active = false;
+      };
     }, [])
   );
 
@@ -107,14 +122,25 @@ export default function PostMealScreen() {
     >
       <View style={styles.header}>
         <View style={styles.headerLeft}>
-          <TouchableOpacity onPress={() => router.back()}>
+          <TouchableOpacity
+            onPress={guardPress(() => safeBack(router, "/(tabs)/(home)"))}
+            disabled={isSubmitting}
+          >
             <Ionicons name="arrow-back" size={24} color={THEME.accent} />
           </TouchableOpacity>
           <Text style={styles.headerTitle}>Post Meal</Text>
         </View>
 
-        <TouchableOpacity style={styles.postButton} onPress={handlePost}>
-          <Text style={styles.postButtonText}>Post</Text>
+        <TouchableOpacity
+          style={[styles.postButton, isSubmitting && { opacity: 0.7 }]}
+          onPress={handlePost}
+          disabled={isSubmitting}
+        >
+          {isSubmitting ? (
+            <ActivityIndicator size="small" color={isDark ? '#000' : '#FFF'} />
+          ) : (
+            <Text style={styles.postButtonText}>Post</Text>
+          )}
         </TouchableOpacity>
       </View>
 
@@ -144,6 +170,7 @@ export default function PostMealScreen() {
             placeholderTextColor={THEME.textSoft}
             value={description}
             onChangeText={setDescription}
+            editable={!isSubmitting}
           />
         </View>
 
@@ -155,6 +182,7 @@ export default function PostMealScreen() {
             placeholderTextColor={THEME.textSoft}
             value={flavor}
             onChangeText={setFlavor}
+            editable={!isSubmitting}
           />
         </View>
 
@@ -166,7 +194,7 @@ export default function PostMealScreen() {
 
           <View style={styles.starsContainer}>
             {[1, 2, 3, 4, 5].map(s => (
-              <TouchableOpacity key={s} onPress={() => setRating(s)}>
+              <TouchableOpacity key={s} onPress={() => setRating(s)} disabled={isSubmitting}>
                 <MaterialIcons
                   name="star"
                   size={26}
@@ -189,7 +217,9 @@ export default function PostMealScreen() {
               maxLength={3}
               placeholder="15 mins"
               placeholderTextColor="rgba(122, 115, 115, 0.7)"
+              value={prepTime}
               onChangeText={setPrepTime}
+              editable={!isSubmitting}
             />
           </View>
 
@@ -204,7 +234,9 @@ export default function PostMealScreen() {
               maxLength={2}
               placeholder={isHomemade ? "3 servings" : "$12"}
               placeholderTextColor="rgba(122, 115, 115, 0.7)"
+              value={servings}
               onChangeText={setServings}
+              editable={!isSubmitting}
             />
           </View>
         </View>
@@ -223,6 +255,7 @@ export default function PostMealScreen() {
           <Switch
             value={isHomemade}
             onValueChange={setIsHomemade}
+            disabled={isSubmitting}
             trackColor={{ false: isDark ? "#333" : "#E0E0E0", true: THEME.accent }}
             thumbColor="#FFF"
           />
@@ -239,9 +272,14 @@ export default function PostMealScreen() {
             value={currentBadge}
             onChangeText={setCurrentBadge}
             onSubmitEditing={handleAddBadge}
+            editable={!isSubmitting}
           />
 
-          <TouchableOpacity style={styles.addBadgeButton} onPress={handleAddBadge}>
+          <TouchableOpacity
+            style={styles.addBadgeButton}
+            onPress={handleAddBadge}
+            disabled={isSubmitting}
+          >
             <Ionicons name="add" size={24} color={isDark ? "#000" : "#FFF"} />
           </TouchableOpacity>
         </View>
@@ -250,7 +288,7 @@ export default function PostMealScreen() {
           {badges.map((b, i) => (
             <View key={i} style={styles.badgeTag}>
               <Text style={styles.badgeText}>{b}</Text>
-              <TouchableOpacity onPress={() => removeBadge(i)}>
+              <TouchableOpacity onPress={() => removeBadge(i)} disabled={isSubmitting}>
                 <Ionicons name="close-circle" size={18} color={isDark ? "#000" : "#FFF"} style={{ marginLeft: 4 }} />
               </TouchableOpacity>
             </View>

@@ -1,11 +1,10 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   View, 
   Text, 
   StyleSheet, 
   FlatList, 
   ActivityIndicator, 
-  Dimensions,
   RefreshControl,
   useColorScheme
 } from 'react-native';
@@ -15,10 +14,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import AnimatedHeroJar from './(comp)/spotlightJar';
 import CompletedJarCard from './(comp)/pastJar';
 import { format } from '../../../constants/dateHelper';
+import { DARKTHEME, LIGHTTHEME } from "../../../constants/Colors";
+import { fetchWithTimeout } from "../../../constants/func";
 
-const backendURI = Constants.expoConfig.extra.backendURI;
-const { width } = Dimensions.get('window');
-import {DARKTHEME, LIGHTTHEME} from "../../../constants/Colors"
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 
 const RADII = {
   sm: 8,
@@ -35,74 +34,100 @@ export default function MyPantryScreen() {
   const [heroJar, setHeroJar] = useState({ month: '...', year: '', days: 0 });
   const [isLoading, setIsLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [monthsOffset, setMonthsOffset] = useState(0);
-  const [databaseOffset, setDatabaseOffset] = useState(0);
-  const [availableJars, setAvailableJars] = useState({});
   const [hasReachedEnd, setHasReachedEnd] = useState(false);
-  const [canPull, setCanPull] = useState(true);
-  const [JOIN_DATE, set_JOIN_DATE] = useState(null);
   const [morsels, setMorsels] = useState(null);
+
+  const monthsOffsetRef = useRef(0);
+  const databaseOffsetRef = useRef(0);
+  const availableJarsRef = useRef({});
+  const hasReachedEndRef = useRef(false);
+  const canPullRef = useRef(true);
+  const joinDateRef = useRef(null);
+  const morselsRef = useRef(null);
+  const isFetchingRef = useRef(false);
+  const generationRef = useRef(0);
+
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isdark);
 
-  const loadMoreMonths = async (isRefresh = false) => {
-    if ((isLoading && !isRefresh) || (hasReachedEnd && !isRefresh)) return;
+  const loadMoreMonths = useCallback(async (isRefresh = false) => {
+    if (!isRefresh && (isFetchingRef.current || hasReachedEndRef.current)) return;
 
-    let joinDate = JOIN_DATE;
+    const generation = isRefresh ? ++generationRef.current : generationRef.current;
+    isFetchingRef.current = true;
 
-    if (!joinDate) {
-      const date = await AsyncStorage.getItem("createdat");
-      if (date) {
-        const parsed = new Date(date);
-        set_JOIN_DATE(parsed);
-        joinDate = parsed;
-      } else {
-        joinDate = new Date("2025-01-01");
-      }
+    if (isRefresh) {
+      hasReachedEndRef.current = false;
+      setHasReachedEnd(false);
+    } else {
+      setIsLoading(true);
     }
 
-    const boundedJoinDate = new Date(joinDate);
-    boundedJoinDate.setMonth(boundedJoinDate.getMonth() - 2);
-    boundedJoinDate.setDate(1);
-
-    setIsLoading(true);
-
     try {
-      let currentAvailableJars = isRefresh ? {} : { ...availableJars };
-      let currentDatabaseOffset = isRefresh ? 0 : databaseOffset;
-      let currentMonthsOffset = isRefresh ? 0 : monthsOffset;
-      let currentCanPull = isRefresh ? true : canPull;
+      let joinDate = joinDateRef.current;
+
+      if (!joinDate) {
+        const date = await AsyncStorage.getItem("createdat");
+        if (date) {
+          const parsed = new Date(date);
+          joinDate = Number.isNaN(parsed.getTime()) ? new Date("2025-01-01") : parsed;
+        } else {
+          joinDate = new Date("2025-01-01");
+        }
+        joinDateRef.current = joinDate;
+      }
+
+      const boundedJoinDate = new Date(joinDate.getFullYear(), joinDate.getMonth() - 2, 1);
+
+      let currentAvailableJars = isRefresh ? {} : { ...availableJarsRef.current };
+      let currentDatabaseOffset = isRefresh ? 0 : databaseOffsetRef.current;
+      const currentMonthsOffset = isRefresh ? 0 : monthsOffsetRef.current;
+      let currentCanPull = isRefresh ? true : canPullRef.current;
 
       if (Object.keys(currentAvailableJars).length < 3 && currentCanPull) {
         const jwt = await AsyncStorage.getItem("jwt");
-        const response = await fetch(
-          `${backendURI}/Post/getJars?offsetParam=${currentDatabaseOffset}&total=${isRefresh ? true : morsels === null}`,
-          {
-            headers: { Authorization: jwt },
-          }
-        );
+        if (jwt) {
+          const response = await fetchWithTimeout(
+            `${backendURI}/Post/getJars?offsetParam=${currentDatabaseOffset}&total=${isRefresh ? true : morselsRef.current === null}`,
+            {
+              headers: { Authorization: jwt },
+            }
+          );
 
-        if (response.ok) {
-          const responseJSON = await response.json();
-          const fetchedJars = responseJSON.jars;
-          
-          if (isRefresh || !morsels) {
-            setMorsels(responseJSON.total);
-          }
+          if (generation !== generationRef.current) return;
 
-          if (Object.keys(fetchedJars).length === 0) {
-            setCanPull(false);
-            currentCanPull = false;
+          if (response.ok) {
+            const responseJSON = await response.json();
+            if (generation !== generationRef.current) return;
+
+            const fetchedJars = responseJSON?.jars && typeof responseJSON.jars === "object"
+              ? responseJSON.jars
+              : {};
+
+            if (isRefresh || morselsRef.current === null) {
+              morselsRef.current = responseJSON?.total ?? 0;
+              setMorsels(morselsRef.current);
+            }
+
+            if (Object.keys(fetchedJars).length === 0) {
+              currentCanPull = false;
+              if (isRefresh) {
+                currentDatabaseOffset = 0;
+              }
+            } else {
+              currentAvailableJars = { ...currentAvailableJars, ...fetchedJars };
+              currentDatabaseOffset += 1;
+            }
           } else {
-            currentAvailableJars = { ...currentAvailableJars, ...fetchedJars };
-            setDatabaseOffset(currentDatabaseOffset + 1);
+            currentCanPull = false;
           }
         } else {
-          setCanPull(false);
           currentCanPull = false;
         }
       }
+
+      if (generation !== generationRef.current) return;
 
       const newItems = [];
       let hitJoinDate = false;
@@ -131,9 +156,10 @@ export default function MyPantryScreen() {
       }
 
       for (let i = 0; i < MONTHS_PER_LOAD; i++) {
-        const targetDate = new Date();
-        targetDate.setMonth(
-          targetDate.getMonth() - (currentMonthsOffset + i + 1)
+        const targetDate = new Date(
+          currentDate.getFullYear(),
+          currentDate.getMonth() - (currentMonthsOffset + i + 1),
+          1
         );
 
         if (targetDate < boundedJoinDate) {
@@ -164,29 +190,44 @@ export default function MyPantryScreen() {
         });
       }
 
-      setAvailableJars(currentAvailableJars);
-      setJars(isRefresh ? newItems : (prev) => [...prev, ...newItems]);
-      setMonthsOffset(currentMonthsOffset + newItems.length);
+      availableJarsRef.current = currentAvailableJars;
+      databaseOffsetRef.current = currentDatabaseOffset;
+      monthsOffsetRef.current = currentMonthsOffset + newItems.length;
+      canPullRef.current = currentCanPull;
+
+      setJars(isRefresh ? newItems : (prev) => {
+        const seen = new Set(prev.map((p) => p.id));
+        return [...prev, ...newItems.filter((item) => !seen.has(item.id))];
+      });
 
       if (hitJoinDate) {
+        hasReachedEndRef.current = true;
         setHasReachedEnd(true);
       } else if (isRefresh) {
+        hasReachedEndRef.current = false;
         setHasReachedEnd(false);
       }
     } catch (error) {
       console.error(error);
     } finally {
-      setIsLoading(false);
-      if (isRefresh) {
-        setRefreshing(false);
+      if (generation === generationRef.current) {
+        isFetchingRef.current = false;
+        setIsLoading(false);
+        if (isRefresh) {
+          setRefreshing(false);
+        }
       }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadMoreMonths(false);
+  }, [loadMoreMonths]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     loadMoreMonths(true);
-  }, [JOIN_DATE]);
+  }, [loadMoreMonths]);
 
   const renderHeader = () => (
     <View>
@@ -197,7 +238,7 @@ export default function MyPantryScreen() {
           ) : null}
         </View>
 
-        <Text style={styles.heroTitle}>This Month's Jar</Text>
+        <Text style={styles.heroTitle}>This Month&apos;s Jar</Text>
         <Text style={styles.heroSub}>{format(heroJar.month, heroJar.year, heroJar.days)}</Text>
         <Text style={styles.heroDesc}>
           Keep the streak alive.
@@ -219,7 +260,7 @@ export default function MyPantryScreen() {
       <View style={styles.statsCard}>
         <View>
           <Text style={styles.statsLabel}>PANTRY LIFETIME</Text>
-          <Text style={styles.statsValue}>{morsels} Morsels</Text>
+          <Text style={styles.statsValue}>{morsels ?? 0} Morsels</Text>
         </View>
       </View>
     </View>

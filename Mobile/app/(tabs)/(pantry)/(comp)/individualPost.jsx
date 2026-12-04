@@ -13,8 +13,9 @@ import Badge from "../../(home)/(post)/badge";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { Image, ImageBackground } from "expo-image";
 import { MaterialIcons } from "@expo/vector-icons";
-import ReactionsGrid from "../../(home)/(post)/mycomments";
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { safeBack, safeParseJSON } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
 const { height: H } = Dimensions.get("window");
 
@@ -24,22 +25,24 @@ export default function SpotlightScreen() {
   const styles = createStyles(THEME, isdark);
 
   const router = useRouter();
+  const guardPress = usePressGuard();
   const params = useLocalSearchParams();
 
-  let data = null;
-
-  try {
-    if (params?.data && params.data !== "undefined") {
-      data = JSON.parse(params.data);
-    }
-  } catch (e) {
-    console.log("Parse error:", e);
-  }
+  const data = safeParseJSON(
+    typeof params?.data === "string" ? params.data : params?.data?.[0],
+    null
+  );
 
   if (!data) {
     return (
       <View style={[styles.safe, { justifyContent: "center", alignItems: "center" }]}>
-        <Text style={{ color: THEME.text }}>Loading...</Text>
+        <Text style={{ color: THEME.text }}>Post unavailable</Text>
+        <TouchableOpacity
+          onPress={guardPress(() => safeBack(router, "/(tabs)/(pantry)"))}
+          style={{ marginTop: 16 }}
+        >
+          <Text style={{ color: THEME.accent, fontWeight: "700" }}>Go Back</Text>
+        </TouchableOpacity>
       </View>
     );
   }
@@ -83,7 +86,7 @@ export default function SpotlightScreen() {
               <TouchableOpacity
                 activeOpacity={0.8}
                 style={styles.headerIconBtn}
-                onPress={() => router.back()}
+                onPress={guardPress(() => safeBack(router, "/(tabs)/(pantry)"))}
               >
                 <Text style={[styles.headerIcon, { color: THEME.accent || "#ff7a5c" }]}>←</Text>
               </TouchableOpacity>
@@ -91,16 +94,16 @@ export default function SpotlightScreen() {
               <Text style={styles.headerTitle}>{title ? title : ""}</Text>
 
               <TouchableOpacity
-                onPress={() => {
+                onPress={guardPress(() => {
                   if (!data?.heroImage) return;
                   router.push({
-                    pathname: "/imageFullScreen",
+                    pathname: "/(tabs)/(pantry)/(comp)/imageFullScreen",
                     params: {
                       imageUri: data.heroImage,
                       postID: data.postID,
                     },
                   });
-                }}
+                })}
                 style={styles.headerIconBtn}
               >
                 <Text style={styles.headerIcon}>⤴</Text>
@@ -152,12 +155,12 @@ export default function SpotlightScreen() {
           <Text style={styles.caption}>{caption}</Text>
 
           <View style={styles.grid}>
-            {individualData?.flavor && (
+            {individualData?.flavor ? (
               <View style={styles.card}>
                 <Text style={styles.cardKicker}>FLAVOR</Text>
-                <Text style={styles.cardMainOrange}>{individualData?.flavor}</Text>
+                <Text style={styles.cardMainOrange}>{individualData.flavor}</Text>
               </View>
-            )}
+            ) : null}
 
             <View style={styles.card}>
               <Text style={styles.cardKicker}>RATING</Text>
@@ -177,17 +180,17 @@ export default function SpotlightScreen() {
               </View>
             </View>
 
-            {individualData.time && individualData.time > 0 ? (
-              <View style={[styles.card, {width: !individualData.quantity || individualData.quantity <= 0 ? "100%" : "48%"}]}>
+            {individualData?.time > 0 ? (
+              <View style={[styles.card, { width: !individualData?.quantity || individualData.quantity <= 0 ? "100%" : "48%" }]}>
                 <Text style={styles.cardKicker}>{timeLabel}</Text>
                 <Text style={styles.cardMain}>
                   {individualData.time}
                 </Text>
               </View>
             ) : null}
-            
-            {individualData.quantity && individualData.quantity > 0 ? (
-              <View style={[styles.card, {width: !individualData.time || individualData.time <= 0 ? "100%" : "48%"}]}>
+
+            {individualData?.quantity > 0 ? (
+              <View style={[styles.card, { width: !individualData?.time || individualData.time <= 0 ? "100%" : "48%" }]}>
                 <Text style={styles.cardKicker}>{quantityLabel}</Text>
                 <Text style={styles.cardMainGreen}>
                   {individualData.quantity}

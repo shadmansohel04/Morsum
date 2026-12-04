@@ -1,9 +1,8 @@
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { useFocusEffect } from '@react-navigation/native';
 import Constants from "expo-constants";
 import { Image } from 'expo-image';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import {
   Dimensions,
@@ -16,8 +15,10 @@ import {
 } from 'react-native';
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
 import { oneMonthFormat } from '../../../../constants/dateHelper';
+import { fetchWithTimeout, safeBack, safeParseJSON } from '../../../../constants/func';
+import { usePressGuard } from '../../../../hooks/usePressGuard';
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 
 const { width } = Dimensions.get('window');
 const HORIZONTAL_PADDING = 16;
@@ -25,6 +26,7 @@ const GAP = 10;
 const ITEM_WIDTH = (width - (HORIZONTAL_PADDING * 2) - (GAP * 2)) / 3;
 
 function getMonthInt(month) {
+  if (!month) return null;
   const months = {
     JAN: "01",
     FEB: "02",
@@ -40,7 +42,7 @@ function getMonthInt(month) {
     DEC: 12
   };
 
-  return months[month.toUpperCase()] || null;
+  return months[String(month).toUpperCase()] || null;
 }
 
 export default function HistoryScreen() {
@@ -49,59 +51,73 @@ export default function HistoryScreen() {
   const styles = createStyles(THEME, isdark);
 
   const router = useRouter();
-  const {data} = useLocalSearchParams();
-  const parsedData = JSON.parse(data);
-  const year = parsedData.year;
-  const month = parsedData.month;
-  
+  const guardPress = usePressGuard();
+  const params = useLocalSearchParams();
+  const parsedData = safeParseJSON(
+    typeof params?.data === "string" ? params.data : params?.data?.[0],
+    {}
+  );
+  const year = parsedData?.year;
+  const month = parsedData?.month;
+
   const [DUMMY_DATA, set_DUMMY_DATA] = useState([]);
   const [avatarImage, setAvatar] = useState(null);
   const [username, setUsername] = useState(null);
-  
-  const pull = async()=>{
+
+  const pull = useCallback(async (signal) => {
     try {
-      const m = getMonthInt(month)
-      const jwt = await AsyncStorage.getItem("jwt")
-      const raw = await fetch(`${backendURI}/Post/getPostsMonth?monthYear=${year}-${m}`, {
+      const m = getMonthInt(month);
+      if (!m || !year) return;
+
+      const jwt = await AsyncStorage.getItem("jwt");
+      if (!jwt) return;
+
+      const raw = await fetchWithTimeout(`${backendURI}/Post/getPostsMonth?monthYear=${year}-${m}`, {
         headers: {
           "Authorization": jwt
-        }
-      })
-      if(!raw.ok){
-        return
+        },
+        signal
+      });
+      if (!raw.ok) {
+        return;
       }
-      const response = await raw.json()
-      set_DUMMY_DATA(response)
-
+      const response = await raw.json();
+      set_DUMMY_DATA(Array.isArray(response) ? response : []);
     } catch (error) {
-      console.log(error)
+      if (error?.name !== "AbortError") {
+        console.log(error);
+      }
     }
-  }
+  }, [month, year]);
 
-  const getURL = async()=>{
+  const getURL = useCallback(async () => {
     try {
-      const url = await AsyncStorage.getItem("avatarUrl")
-      const user = await AsyncStorage.getItem("username")
-      setAvatar(url)
-      if (user){
-        setUsername(user)
+      const [url, user] = await Promise.all([
+        AsyncStorage.getItem("avatarUrl"),
+        AsyncStorage.getItem("username"),
+      ]);
+      setAvatar(url);
+      if (user) {
+        setUsername(user);
       }
-    } catch (error) {
-      return null
+    } catch {
+      return null;
     }
-  }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
+      const controller = new AbortController();
       getURL();
-      pull();
-    }, [])
+      pull(controller.signal);
+      return () => controller.abort();
+    }, [getURL, pull])
   );
 
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Pressable hitSlop={10} onPress={()=>{router.back()}}>
+        <Pressable hitSlop={10} onPress={guardPress(() => safeBack(router, "/(tabs)/(pantry)"))}>
           <Feather name="arrow-left" size={24} color={THEME.accent || '#FF7B54'} />
         </Pressable>
         <Text style={styles.headerTitle}>{oneMonthFormat(month, year)}</Text>
@@ -118,31 +134,35 @@ export default function HistoryScreen() {
 
         <View style={styles.gridContainer}>
           {DUMMY_DATA.map((item, index) => (
-            <Pressable key={index} style={styles.gridItem} onPress={()=>{
-              const formattedData = {
-                heroImage: item.imgurl,
-                caption: item.caption,
-                badges: item.badges,
-                avatar: item.avatarurl,
-                postID: item.userpostid ?? item.postID ?? item.postid ?? item.id,
-                name: username || "Guest",
-                meta: item.date,
-                homemade: item.homemade,
-                title: item.createdAt.slice(0, 10),
-                individualData: {
-                  flavor: item.flavor,
-                  rating: item.stars,
-                  time: item.time,
-                  quantity: item.quant 
-                }
-              };
-              router.push({
-                pathname: "individualPost",
-                params: {
-                  data: JSON.stringify(formattedData)
-                }
-              })
-            }}>
+            <Pressable
+              key={item.userpostid ?? item.postID ?? item.postid ?? item.id ?? index}
+              style={styles.gridItem}
+              onPress={guardPress(() => {
+                const formattedData = {
+                  heroImage: item.imgurl,
+                  caption: item.caption,
+                  badges: item.badges,
+                  avatar: item.avatarurl || avatarImage,
+                  postID: item.userpostid ?? item.postID ?? item.postid ?? item.id,
+                  name: username || "Guest",
+                  meta: item.date,
+                  homemade: item.homemade,
+                  title: item.createdAt ? item.createdAt.slice(0, 10) : "",
+                  individualData: {
+                    flavor: item.flavor,
+                    rating: item.stars,
+                    time: item.time,
+                    quantity: item.quant 
+                  }
+                };
+                router.push({
+                  pathname: "/(tabs)/(pantry)/(comp)/individualPost",
+                  params: {
+                    data: JSON.stringify(formattedData)
+                  }
+                });
+              })}
+            >
               <Image 
                 cachePolicy="memory-disk"
                 source={{ uri: item.imgurl }} 

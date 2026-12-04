@@ -17,18 +17,21 @@ import {
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { theme } from "../../constants/Colors";
 import newLogo from "../../assets/images/newLogo.png";
 import Constants from "expo-constants";
+import { fetchWithTimeout, safeBack } from "../../constants/func";
+import { usePressGuard } from "../../hooks/usePressGuard";
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 
 export default function SignUpScreen() {
   const [username, setUserName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
+  const isSubmittingRef = useRef(false);
 
   const colorScheme = useColorScheme();
   const isdark = colorScheme === 'dark';
@@ -36,28 +39,34 @@ export default function SignUpScreen() {
   const fonts = theme.font;
   const { width: screenWidth } = useWindowDimensions();
   const router = useRouter();
+  const guardPress = usePressGuard();
   const styles = createStyles(THEME, isdark, fonts, screenWidth);
 
   const isValidEmail = (v) => /\S+@\S+\.\S+/.test(v);
   
   const validate = () => {
     if (!username.trim()) return 'Please enter a username';
-    if (!email.trim() || !isValidEmail(email)) return 'Please enter a valid email';
-    if (!password) return 'Please enter a password';
-    if (password.length < 8) return 'Password must be at least 8 characters';
+    if (!email.trim() || !isValidEmail(email.trim())) return 'Please enter a valid email';
+    if (!password.trim()) return 'Please enter a password';
+    if (password.trim().length < 8) return 'Password must be at least 8 characters';
     return null;
   };
 
   const handleSignUp = async () => {
+    if (isSubmittingRef.current) return;
+
     const error = validate();
     if (error) {
       Alert.alert('Invalid Input', error);
       return;
     }
 
+    isSubmittingRef.current = true;
+    setLoading(true);
+    Keyboard.dismiss();
+
     try {
-      setLoading(true);
-      const raw = await fetch(`${backendURI}/account/createAccount`, {
+      const raw = await fetchWithTimeout(`${backendURI}/account/createAccount`, {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json' 
@@ -69,17 +78,22 @@ export default function SignUpScreen() {
         }),
       });
 
+      if (!raw.ok) {
+        throw new Error('Signup failed');
+      }
+
       const res = await raw.json();
       if (res && res.success) {
-        return router.back();
+        safeBack(router, '/(uauth)');
+        return;
       }
       throw new Error('Signup failed');
     } catch (e) {
       console.log(e);
+      isSubmittingRef.current = false;
+      setLoading(false);
       Alert.alert('Sign Up Failed', 'Please try again.');
       setPassword('');
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -116,6 +130,8 @@ export default function SignUpScreen() {
               value={username}
               onChangeText={setUserName}
               autoCapitalize="none"
+              autoCorrect={false}
+              editable={!loading}
             />
 
             <Text style={styles.labelText}>EMAIL</Text>
@@ -127,6 +143,8 @@ export default function SignUpScreen() {
               onChangeText={setEmail}
               keyboardType="email-address"
               autoCapitalize="none"
+              autoCorrect={false}
+              editable={!loading}
             />
             
             <Text style={styles.labelText}>PASSWORD</Text>
@@ -137,9 +155,11 @@ export default function SignUpScreen() {
               secureTextEntry={true}
               value={password}
               onChangeText={setPassword}
+              editable={!loading}
+              onSubmitEditing={handleSignUp}
             />
             
-            <Pressable style={styles.buttonShadow} onPress={handleSignUp} disabled={loading}>
+            <Pressable style={[styles.buttonShadow, loading && { opacity: 0.7 }]} onPress={handleSignUp} disabled={loading}>
               <LinearGradient
                 colors={['#FF8762', '#FE6F42']}
                 start={{ x: 0, y: 0 }}
@@ -155,7 +175,8 @@ export default function SignUpScreen() {
             </Pressable>
             
             <Pressable
-              onPress={()=>{router.back()}}
+              onPress={guardPress(() => { safeBack(router, '/(uauth)'); })}
+              disabled={loading}
               style={styles.loginPressable}
             >
               <Text style={styles.loginTextAccent}>

@@ -14,6 +14,8 @@ import {
   View
 } from "react-native";
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { safeBack, safeParseJSON } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 import Badge from "./badge";
 import ReactionsGrid from "./mycomments";
 
@@ -21,15 +23,34 @@ const { height: H } = Dimensions.get("window");
 
 export default function SpotlightScreen() {
   const router = useRouter();
-  let { data } = useLocalSearchParams();
-  data = data ? JSON.parse(data) : null;
+  const guardPress = usePressGuard();
+  const params = useLocalSearchParams();
+  const data = safeParseJSON(
+    typeof params?.data === "string" ? params.data : params?.data?.[0],
+    null
+  );
 
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isdark);
 
-  let quantityLabel = data?.homemade ? "SERVINGS" : "PRICE";
-  let timeLabel = data?.homemade ? "PREP TIME" : "WAIT TIME";
+  if (!data) {
+    return (
+      <View style={[styles.safe, { justifyContent: "center", alignItems: "center" }]}>
+        <Text style={{ color: THEME.text }}>Post unavailable</Text>
+        <TouchableOpacity
+          onPress={guardPress(() => safeBack(router, "/(tabs)/(home)"))}
+          style={{ marginTop: 16 }}
+        >
+          <Text style={{ color: THEME.accent, fontWeight: "700" }}>Go Back</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const individualData = data.individualData || {};
+  const quantityLabel = data.homemade ? "SERVINGS" : "PRICE";
+  const timeLabel = data.homemade ? "PREP TIME" : "WAIT TIME";
 
   return (
     <View style={styles.safe}>
@@ -48,22 +69,22 @@ export default function SpotlightScreen() {
 
             <View style={styles.header}>
               <TouchableOpacity
-                onPress={() => router.back()}
+                onPress={guardPress(() => safeBack(router, "/(tabs)/(home)"))}
                 style={styles.headerIconBtn}
-               >
+              >
                 <Text style={[styles.headerIcon, { color: THEME.accent }]}>←</Text>
               </TouchableOpacity>
 
               <Text style={styles.headerTitle}>{data.title || ""}</Text>
 
               <TouchableOpacity
-                onPress={() => {
+                onPress={guardPress(() => {
                   if (!data?.heroImage) return;
                   router.push({
-                    pathname: "/imageFullScreen",
+                    pathname: "/(tabs)/(home)/(post)/imageFullScreen",
                     params: { imageUri: data.heroImage },
                   });
-                }}
+                })}
                 style={styles.headerIconBtn}
               >
                 <Text style={styles.headerIcon}>⤴</Text>
@@ -94,7 +115,7 @@ export default function SpotlightScreen() {
                 ) : (
                   <View style={[styles.avatar, { backgroundColor: `${THEME.accent}66` }]}>
                     <Text style={{ color: "#fff", fontSize: 25 }}>
-                      {data.name[0].toUpperCase()}
+                      {data.name ? data.name[0].toUpperCase() : ""}
                     </Text>
                   </View>
                 )}
@@ -112,9 +133,9 @@ export default function SpotlightScreen() {
           <View style={styles.metricsRow}>
             <Pressable
               style={styles.reactButtonFull}
-              onPress={() =>
+              onPress={guardPress(() =>
                 router.push({
-                  pathname: "commentsPage",
+                  pathname: "/(tabs)/(home)/(post)/commentsPage",
                   params: {
                     passIn: JSON.stringify({
                       heroImage: data.heroImage,
@@ -122,7 +143,7 @@ export default function SpotlightScreen() {
                     }),
                   },
                 })
-              }
+              )}
             >
               <View style={styles.metricCircle}>
                 <Text style={[styles.metricIcon, { color: THEME.accent }]}>⚡︎</Text>
@@ -135,14 +156,12 @@ export default function SpotlightScreen() {
           </View>
 
           <View style={styles.grid}>
-            {data.individualData.flavor && (
-              <View style={styles.grid}>
-                <View style={styles.card}>
-                  <Text style={styles.cardKicker}>FLAVOR</Text>
-                  <Text style={styles.cardMainOrange}>{data.individualData.flavor}</Text>
-                </View>
+            {individualData.flavor ? (
+              <View style={styles.card}>
+                <Text style={styles.cardKicker}>FLAVOR</Text>
+                <Text style={styles.cardMainOrange}>{individualData.flavor}</Text>
               </View>
-            )}
+            ) : null}
 
             <View style={styles.card}>
               <Text style={styles.cardKicker}>RATING</Text>
@@ -152,29 +171,29 @@ export default function SpotlightScreen() {
                     key={i}
                     name="star"
                     size={26}
-                    color={i < data.individualData.rating ? THEME.accent : THEME.textSoft}
+                    color={i < (individualData.rating || 0) ? THEME.accent : THEME.textSoft}
                   />
                 ))}
               </View>
             </View>
 
-            {data.individualData.time > 0 && (
+            {individualData.time > 0 ? (
               <View style={styles.card}>
                 <Text style={styles.cardKicker}>{timeLabel}</Text>
-                <Text style={styles.cardMain}>{data.individualData.time}</Text>
+                <Text style={styles.cardMain}>{individualData.time}</Text>
               </View>
-            )}
+            ) : null}
 
-            {data.individualData.quantity > 0 && (
+            {individualData.quantity > 0 ? (
               <View style={styles.card}>
                 <Text style={styles.cardKicker}>{quantityLabel}</Text>
-                <Text style={styles.cardMainGreen}>{data.individualData.quantity}</Text>
+                <Text style={styles.cardMainGreen}>{individualData.quantity}</Text>
               </View>
-            )}
+            ) : null}
           </View>
         </View>
 
-        {data.title && <ReactionsGrid date={data.date} />}
+        {data.title ? <ReactionsGrid date={data.date} /> : null}
       </ScrollView>
     </View>
   );

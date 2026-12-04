@@ -2,10 +2,11 @@ import { View, Text, StyleSheet, Pressable, useColorScheme } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Image } from 'expo-image';
-import { Skeleton } from 'moti/skeleton';
-import { useCallback, useEffect, useState } from 'react';
+import { Skeleton } from '../../../../components/Skeleton';
+import { useCallback, useState } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DARKTHEME, LIGHTTHEME } from '../../../../constants/Colors';
+import { usePressGuard } from '../../../../hooks/usePressGuard';
 
 const RADII = {
   sm: 8,
@@ -28,20 +29,21 @@ export default function YesterdaysSpotlight({
   homemade,
   date
 }) {
-  const [username, setUsername] = useState("")
-  const [avatar, setAvatar] = useState("")
-  const router = useRouter()
-  const isdark = useColorScheme() === "dark"
-  const THEME = isdark? DARKTHEME: LIGHTTHEME
-  const styles = createStyles(THEME)
+  const [username, setUsername] = useState("");
+  const [avatar, setAvatar] = useState("");
+  const router = useRouter();
+  const guardPress = usePressGuard();
+  const isdark = useColorScheme() === "dark";
+  const THEME = isdark ? DARKTHEME : LIGHTTHEME;
+  const styles = createStyles(THEME);
 
-  let postData = {
+  const postData = {
     title: "SPOTLIGHT",
     heroImage: imageUri,
     caption,
     likes,
     comments,
-    individualData:{
+    individualData: {
       flavor,
       rating,
       time,
@@ -52,56 +54,61 @@ export default function YesterdaysSpotlight({
     name: username,
     avatar: avatar,
     date
-  }
+  };
 
   useFocusEffect(
     useCallback(() => {
+      let active = true;
       const uName = async () => {
-        const name = await AsyncStorage.getItem("username");
-        const avatarURL = await AsyncStorage.getItem("avatarUrl");
+        const [name, avatarURL] = await Promise.all([
+          AsyncStorage.getItem("username"),
+          AsyncStorage.getItem("avatarUrl"),
+        ]);
+        if (!active) return;
 
-        if (name) {
-          setUsername(name);
-        }
-        if (avatarURL) {
-          setAvatar(avatarURL);
-        }
+        setUsername(name || "");
+        setAvatar(avatarURL || "");
       };
 
       uName();
+      return () => {
+        active = false;
+      };
     }, [])
   );
 
-  if (imageUri == null) {
+  if (imageUri === null || imageUri === undefined) {
     return (
       <View style={styles.yWrap}>
         <View style={styles.yHeaderRow}>
           <Text style={styles.yHeaderText}>YOUR LAST SPOTLIGHT</Text>
         </View>
         <View style={styles.yCard}>
-            <Skeleton
-              colorMode="dark"
-              width={"100%"}
-              height={240}
-              style={{ alignSelf: "center", borderRadius: 4}}
-            />
+          <Skeleton
+            colorMode={isdark ? "dark" : "light"}
+            width={"100%"}
+            height={240}
+            style={{ alignSelf: "center", borderRadius: 4 }}
+          />
         </View>
       </View>
     );
   }
 
-  if (imageUri == "nothing") {
-    return null
+  if (imageUri === "nothing") {
+    return null;
   }
 
   return (
     <Pressable
-      onPress={()=>{router.push({
-        pathname: "./individualPost",
-        params:{
-          data: JSON.stringify(postData)
-        }
-      })}}
+      onPress={guardPress(() => {
+        router.push({
+          pathname: "/(tabs)/(home)/(post)/individualPost",
+          params: {
+            data: JSON.stringify(postData)
+          }
+        });
+      })}
       style={styles.yWrap}
     >
       <View style={styles.yHeaderRow}>

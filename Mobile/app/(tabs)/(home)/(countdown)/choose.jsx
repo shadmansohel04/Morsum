@@ -3,8 +3,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from "expo-constants";
 import { Image, ImageBackground } from 'expo-image';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Dimensions,
   FlatList,
   StyleSheet,
@@ -14,12 +16,15 @@ import {
   useColorScheme
 } from 'react-native';
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { fetchWithTimeout, safeBack } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 const { width } = Dimensions.get('window');
 
 export default function ChangeSpotlightScreen() {
   const router = useRouter();
+  const guardPress = usePressGuard();
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isdark);
@@ -27,57 +32,86 @@ export default function ChangeSpotlightScreen() {
   const [selected, setSelected] = useState(0);
   const [todaysImages, setTodaysImages] = useState([]);
   const [original, setOriginal] = useState(null);
+  const [updating, setUpdating] = useState(false);
+  const isUpdatingRef = useRef(false);
 
   const handleUpdate = async () => {
-    if (todaysImages[selected]?.userpostid !== original) {
-      try {
-        const jwt = await AsyncStorage.getItem("jwt");
+    if (isUpdatingRef.current) return;
 
-        await fetch(`${backendURI}/Post/changeSpotlight`, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': jwt
-          },
-          body: JSON.stringify({
-            postID: todaysImages[selected].userpostid
-          })
-        });
+    const chosenPost = todaysImages[selected];
+    if (!chosenPost || chosenPost.userpostid === original) {
+      safeBack(router, "/(tabs)/(home)");
+      return;
+    }
 
-        router.back();
-      } catch (error) {
-        console.error(error);
-        router.back();
+    isUpdatingRef.current = true;
+    setUpdating(true);
+    try {
+      const jwt = await AsyncStorage.getItem("jwt");
+      if (!jwt) {
+        throw new Error("Missing auth token");
       }
+
+      const raw = await fetchWithTimeout(`${backendURI}/Post/changeSpotlight`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': jwt
+        },
+        body: JSON.stringify({
+          postID: chosenPost.userpostid
+        })
+      });
+
+      if (!raw.ok) {
+        throw new Error("Failed to update spotlight");
+      }
+
+      safeBack(router, "/(tabs)/(home)");
+    } catch (error) {
+      console.error(error);
+      isUpdatingRef.current = false;
+      setUpdating(false);
+      Alert.alert("Update Failed", "Could not update your spotlight. Please try again.");
     }
   };
 
-  const refresh = async () => {
+  const refresh = useCallback(async () => {
     try {
       const jwt = await AsyncStorage.getItem("jwt");
+      if (!jwt) return;
 
-      const raw = await fetch(`${backendURI}/Post/getChoosePosts`, {
+      const raw = await fetchWithTimeout(`${backendURI}/Post/getChoosePosts`, {
         method: "GET",
         headers: { Authorization: jwt }
       });
 
+      if (!raw.ok) return;
+
       const response = await raw.json();
+      const posts = Array.isArray(response?.allPosts) ? response.allPosts : [];
+      setTodaysImages(posts);
 
-      if (response.specialPost >= 0) {
+      if (
+        typeof response?.specialPost === "number" &&
+        response.specialPost >= 0 &&
+        response.specialPost < posts.length
+      ) {
         setSelected(response.specialPost);
-        setOriginal(response.allPosts[response.specialPost].userpostid);
+        setOriginal(posts[response.specialPost].userpostid);
+      } else {
+        setSelected(0);
+        setOriginal(posts[0]?.userpostid ?? null);
       }
-
-      setTodaysImages(response.allPosts);
     } catch (error) {
       console.log(error);
     }
-  };
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       refresh();
-    }, [])
+    }, [refresh])
   );
 
   const renderShot = ({ item, index }) => (
@@ -87,6 +121,7 @@ export default function ChangeSpotlightScreen() {
         index === selected && styles.selectedShot
       ]}
       onPress={() => setSelected(index)}
+      disabled={updating}
     >
       <Image
         source={{ uri: item.imgurl }}
@@ -96,32 +131,37 @@ export default function ChangeSpotlightScreen() {
     </TouchableOpacity>
   );
 
+  const selectedPost = todaysImages[selected];
+
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={() => router.back()}>
+        <TouchableOpacity
+          onPress={guardPress(() => safeBack(router, "/(tabs)/(home)"))}
+          disabled={updating}
+        >
           <Ionicons name="arrow-back" size={24} color={THEME.text} />
         </TouchableOpacity>
 
         <Text style={styles.headerTitle}>Change Spotlight</Text>
 
-        <TouchableOpacity onPress={handleUpdate}>
-          <Ionicons name="checkmark" size={24} color={THEME.text} />
+        <TouchableOpacity onPress={handleUpdate} disabled={updating}>
+          {updating ? (
+            <ActivityIndicator size="small" color={THEME.accent} />
+          ) : (
+            <Ionicons name="checkmark" size={24} color={THEME.text} />
+          )}
         </TouchableOpacity>
       </View>
 
       <FlatList
         data={todaysImages}
-        keyExtractor={(_, index) => index.toString()}
+        keyExtractor={(item, index) => item.userpostid?.toString() ?? index.toString()}
         numColumns={3}
         ListHeaderComponent={() => (
           <View style={{ paddingHorizontal: 20, alignItems: "center" }}>
             <ImageBackground
-              source={{
-                uri: todaysImages.length > 0
-                  ? todaysImages[selected].imgurl
-                  : null
-              }}
+              source={selectedPost?.imgurl ? { uri: selectedPost.imgurl } : undefined}
               style={styles.spotlightCard}
               imageStyle={{ borderRadius: 20 }}
             >
@@ -135,15 +175,13 @@ export default function ChangeSpotlightScreen() {
 
               <View style={styles.spotlightTextContainer}>
                 <Text style={styles.spotlightTitle}>
-                  {todaysImages.length > 0
-                    ? todaysImages[selected].caption
-                    : ""}
+                  {selectedPost?.caption ?? ""}
                 </Text>
               </View>
             </ImageBackground>
 
             <View style={styles.shotsHeader}>
-              <Text style={styles.shotsTitle}>TODAY'S SHOTS</Text>
+              <Text style={styles.shotsTitle}>TODAY&apos;S SHOTS</Text>
             </View>
           </View>
         )}
@@ -157,7 +195,8 @@ export default function ChangeSpotlightScreen() {
 
             <TouchableOpacity
               style={styles.floatingCamera}
-              onPress={() => router.push("newupload")}
+              disabled={updating}
+              onPress={guardPress(() => router.push("/(tabs)/(home)/(countdown)/newupload"))}
             >
               <MaterialCommunityIcons
                 name="camera-plus"
@@ -203,7 +242,7 @@ function createStyles(THEME, isdark) {
     },
 
     overlay: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
       backgroundColor: isdark
         ? "rgba(0,0,0,0.35)"
         : "rgba(0,0,0,0.15)",

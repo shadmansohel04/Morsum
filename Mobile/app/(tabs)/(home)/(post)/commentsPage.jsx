@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   View,
   Text,
   StyleSheet,
   Pressable,
-  ImageBackground,
+  Image,
   useColorScheme
 } from 'react-native';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -12,19 +14,27 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from "expo-constants";
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { fetchWithTimeout, safeBack, safeParseJSON } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 
 const SLIDER_HEIGHT = 350;
 const THUMB_SIZE = 56;
 const BUBBLE_HEIGHT = 44;
 
 export default function CraveMeterScreen() {
-  let { passIn } = useLocalSearchParams();
-  passIn = passIn ? JSON.parse(passIn) : null;
+  const params = useLocalSearchParams();
+  const passIn = safeParseJSON(
+    typeof params?.passIn === "string" ? params.passIn : params?.passIn?.[0],
+    null
+  );
 
   const [craveValue, setCraveValue] = useState(8);
+  const [submitting, setSubmitting] = useState(false);
+  const isSubmittingRef = useRef(false);
   const router = useRouter();
+  const guardPress = usePressGuard();
 
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
@@ -43,16 +53,28 @@ export default function CraveMeterScreen() {
     return 'emoticon-excited';
   };
 
-  const handleDismiss = () => {
-    if (router.canGoBack()) router.back();
-  };
+  const handleDismiss = guardPress(() => {
+    if (isSubmittingRef.current) return;
+    safeBack(router, "/(tabs)/(home)");
+  });
 
   const handleAccept = async () => {
+    if (isSubmittingRef.current) return;
+    if (!passIn?.username) {
+      safeBack(router, "/(tabs)/(home)");
+      return;
+    }
+
+    isSubmittingRef.current = true;
+    setSubmitting(true);
+
     try {
       const jwt = await AsyncStorage.getItem("jwt");
-      if (!passIn?.username) return;
+      if (!jwt) {
+        throw new Error("Missing auth token");
+      }
 
-      await fetch(`${backendURI}/Post/makeReaction`, {
+      const raw = await fetchWithTimeout(`${backendURI}/Post/makeReaction`, {
         method: "PUT",
         headers: {
           "Authorization": jwt,
@@ -64,10 +86,16 @@ export default function CraveMeterScreen() {
         })
       });
 
-      router.back();
+      if (!raw.ok) {
+        throw new Error("Failed to send reaction");
+      }
+
+      safeBack(router, "/(tabs)/(home)");
     } catch (error) {
       console.log(error);
-      router.back();
+      isSubmittingRef.current = false;
+      setSubmitting(false);
+      Alert.alert("Error", "Could not send reaction. Please try again.");
     }
   };
 
@@ -75,12 +103,13 @@ export default function CraveMeterScreen() {
 
   return (
     <View style={styles.container}>
-      <ImageBackground
-        source={{ uri: passIn?.heroImage }}
-        style={StyleSheet.absoluteFillObject}
-        blurRadius={60}
-        imageStyle={{ opacity: isdark ? 0.3 : 0.2 }}
-      />
+      {passIn?.heroImage ? (
+        <Image
+          source={{ uri: passIn.heroImage }}
+          style={[StyleSheet.absoluteFill, { opacity: isdark ? 0.3 : 0.2 }]}
+          blurRadius={60}
+        />
+      ) : null}
 
       <View style={styles.header}>
         <Text style={styles.title}>Crave Meter</Text>
@@ -116,19 +145,27 @@ export default function CraveMeterScreen() {
 
           <View
             style={styles.touchOverlay}
-            onStartShouldSetResponder={() => true}
-            onResponderGrant={(e) => handleTouch(e.nativeEvent.locationY)}
-            onResponderMove={(e) => handleTouch(e.nativeEvent.locationY)}
+            onStartShouldSetResponder={() => !submitting}
+            onResponderGrant={(e) => handleTouch(e.nativeEvent.locationY - THUMB_SIZE / 2)}
+            onResponderMove={(e) => handleTouch(e.nativeEvent.locationY - THUMB_SIZE / 2)}
           />
         </View>
       </View>
 
       <View style={styles.footer}>
-        <Pressable style={styles.primaryButton} onPress={handleAccept}>
-          <Text style={styles.primaryButtonText}>Send Reaction</Text>
+        <Pressable
+          style={[styles.primaryButton, submitting && { opacity: 0.7 }]}
+          onPress={handleAccept}
+          disabled={submitting}
+        >
+          {submitting ? (
+            <ActivityIndicator color={isdark ? "#000" : "#111"} />
+          ) : (
+            <Text style={styles.primaryButtonText}>Send Reaction</Text>
+          )}
         </Pressable>
 
-        <Pressable style={styles.dismissButton} onPress={handleDismiss}>
+        <Pressable style={styles.dismissButton} onPress={handleDismiss} disabled={submitting}>
           <Text style={styles.dismissButtonText}>Dismiss</Text>
         </Pressable>
       </View>

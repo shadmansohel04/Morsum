@@ -5,32 +5,31 @@ import {
   View,
   FlatList,
   Image,
-  SafeAreaView,
   StatusBar,
   Pressable,
   useColorScheme,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { safeBack, safeParseJSON } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
 export default function CravingsScreen() {
   const router = useRouter();
-  let { data } = useLocalSearchParams();
+  const guardPress = usePressGuard();
+  const params = useLocalSearchParams();
 
   const isdark = useColorScheme() === "dark";
   const THEME = isdark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isdark);
 
-  if (data) {
-    try {
-      data = JSON.parse(data);
-    } catch {
-      data = [];
-    }
-  } else {
-    data = [];
-  }
+  const parsed = safeParseJSON(
+    typeof params?.data === "string" ? params.data : params?.data?.[0],
+    []
+  );
+  const data = Array.isArray(parsed) ? parsed : [];
 
   const renderItem = ({ item }) => (
     <View style={styles.card}>
@@ -63,7 +62,7 @@ export default function CravingsScreen() {
 
   const ListHeader = () => (
     <View style={styles.headerContent}>
-      <Pressable onPress={() => router.back()} style={styles.backButton}>
+      <Pressable onPress={guardPress(() => safeBack(router, "/(tabs)/(home)"))} style={styles.backButton}>
         <Text style={styles.backText}>←</Text>
       </Pressable>
 
@@ -77,7 +76,6 @@ export default function CravingsScreen() {
     <SafeAreaView style={styles.container}>
       <StatusBar
         barStyle={isdark ? "light-content" : "dark-content"}
-        backgroundColor={THEME.bg}
       />
 
       <FlatList

@@ -4,9 +4,10 @@ import Constants from "expo-constants";
 import { Image } from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Dimensions,
   FlatList,
   Pressable,
@@ -18,9 +19,10 @@ import {
   View
 } from 'react-native';
 import { DARKTHEME, LIGHTTHEME } from "../../../constants/Colors";
-import { hoursFromNow } from '../../../constants/func';
+import { fetchWithTimeout, hoursFromNow } from '../../../constants/func';
+import { usePressGuard } from '../../../hooks/usePressGuard';
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 const { width } = Dimensions.get('window');
 const GRID_SPACING = 16;
 const HORIZONTAL_PADDING = 24;
@@ -42,146 +44,185 @@ export default function MorsumProfile() {
   const styles = createStyles(THEME, isdark);
 
   const router = useRouter();
+  const guardPress = usePressGuard();
   const [calendarItems, setCalendarItems] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [daysOffset, setDaysOffset] = useState(0);
-  const [databaseOffset, setDatabaseOffset] = useState(0);
-  const [availableSpotlights, setAvailableSpotlights] = useState({});
   const [hasReachedEnd, setHasReachedEnd] = useState(false);
   const [avatarImage, setAvatar] = useState(null);
   const [username, setUsername] = useState(null);
-  const [canPull, setCanPull] = useState(true);
-  const [JOIN_DATE, set_JOIN_DATE] = useState(null);
   const [startData, setStart] = useState(null);
 
+  const daysOffsetRef = useRef(0);
+  const databaseOffsetRef = useRef(0);
+  const availableSpotlightsRef = useRef({});
+  const hasReachedEndRef = useRef(false);
+  const canPullRef = useRef(true);
+  const joinDateRef = useRef(null);
+  const startDataRef = useRef(null);
+  const isFetchingRef = useRef(false);
+  const generationRef = useRef(0);
+  const isPickingRef = useRef(false);
+  const isLoggingOutRef = useRef(false);
+
   const handlePickImage = async () => {
+    if (isPickingRef.current) return;
+    isPickingRef.current = true;
     try {
       const { status } = await ImagePicker.requestMediaLibraryPermissionsAsync();
       if (status !== 'granted') {
-        alert('Permission to access your photo library is required.');
+        Alert.alert('Permission Required', 'Permission to access your photo library is required.');
         return;
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        mediaTypes: ['images'],
         allowsEditing: true,
         quality: 1,
       });
 
-      if (!result.canceled) {
-        const selectedUri = result.assets[0].uri;
+      const selectedUri = !result.canceled ? result.assets?.[0]?.uri : null;
+      if (selectedUri) {
         setAvatar(selectedUri);
         await AsyncStorage.setItem('avatarUrl', selectedUri);
       }
     } catch (error) {
       console.error('Error picking image:', error);
+    } finally {
+      isPickingRef.current = false;
     }
-  }
+  };
 
-  const handleLogout = async()=>{
+  const handleLogout = async () => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
     try {
-      await AsyncStorage.clear()
-      router.replace("/(uauth)")
-    } 
-    catch (error) {
-      router.reload("/(uauth)")
+      await AsyncStorage.clear();
+      router.replace("/(uauth)");
+    } catch {
+      router.replace("/(uauth)");
     }
-  }
+  };
 
-  const getURL = async () => {
+  const getURL = useCallback(async () => {
     try {
-      const url = await AsyncStorage.getItem("avatarUrl");
-      const user = await AsyncStorage.getItem("username");
+      const [url, user] = await Promise.all([
+        AsyncStorage.getItem("avatarUrl"),
+        AsyncStorage.getItem("username"),
+      ]);
       setAvatar(url);
       if (user) {
         setUsername(user);
       }
-    } catch (error) {
+    } catch {
       return null;
     }
-  };
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       getURL();
-    }, [])
+    }, [getURL])
   );
 
-  const loadMoreDays = async (isRefresh = false) => {
-    if ((isLoading && !isRefresh) || (hasReachedEnd && !isRefresh)) return;
-    console.log("Loading more days...");
+  const loadMoreDays = useCallback(async (isRefresh = false) => {
+    if (!isRefresh && (isFetchingRef.current || hasReachedEndRef.current)) return;
 
-    let joinDate = JOIN_DATE;
+    const generation = isRefresh ? ++generationRef.current : generationRef.current;
+    isFetchingRef.current = true;
 
-    if (!joinDate) {
-      const date = await AsyncStorage.getItem("createdat");
-      if (date) {
-        const parsed = new Date(date);
-        set_JOIN_DATE(parsed);
-        joinDate = parsed;
-      } else {
-        joinDate = new Date("2025-01-01");
-      }
+    if (isRefresh) {
+      hasReachedEndRef.current = false;
+      setHasReachedEnd(false);
+    } else {
+      setIsLoading(true);
     }
 
-    const boundedJoinDate = new Date(joinDate);
-    boundedJoinDate.setDate(boundedJoinDate.getDate() - 2);
-
-    const boundedJoinDateString = boundedJoinDate
-      .toISOString()
-      .split("T")[0];
-
-    setIsLoading(true);
-
     try {
-      let updatedSpotlights = isRefresh ? {} : { ...availableSpotlights };
-      let currentCanPull = isRefresh ? true : canPull;
-      let currentDatabaseOffset = isRefresh ? 0 : databaseOffset;
-      let currentDaysOffset = isRefresh ? 0 : daysOffset;
+      let joinDate = joinDateRef.current;
+
+      if (!joinDate) {
+        const date = await AsyncStorage.getItem("createdat");
+        if (date) {
+          const parsed = new Date(date);
+          joinDate = Number.isNaN(parsed.getTime()) ? new Date("2025-01-01") : parsed;
+        } else {
+          joinDate = new Date("2025-01-01");
+        }
+        joinDateRef.current = joinDate;
+      }
+
+      const boundedJoinDate = new Date(joinDate);
+      boundedJoinDate.setDate(boundedJoinDate.getDate() - 2);
+
+      const boundedJoinDateString = boundedJoinDate
+        .toISOString()
+        .split("T")[0];
+
+      let updatedSpotlights = isRefresh ? {} : { ...availableSpotlightsRef.current };
+      let currentCanPull = isRefresh ? true : canPullRef.current;
+      let currentDatabaseOffset = isRefresh ? 0 : databaseOffsetRef.current;
+      const currentDaysOffset = isRefresh ? 0 : daysOffsetRef.current;
 
       if (Object.keys(updatedSpotlights).length < 5 && currentCanPull) {
         const jwt = await AsyncStorage.getItem("jwt");
-        const response = await fetch(
-          `${backendURI}/Post/getAllSpotLights?offsetParam=${currentDatabaseOffset}&firstPull=${startData === null}`,
-          {
-            headers: { Authorization: jwt },
-          }
-        );
+        if (jwt) {
+          const shouldPullStats = isRefresh || startDataRef.current === null;
+          const response = await fetchWithTimeout(
+            `${backendURI}/Post/getAllSpotLights?offsetParam=${currentDatabaseOffset}&firstPull=${shouldPullStats}`,
+            {
+              headers: { Authorization: jwt },
+            }
+          );
 
-        if (response.ok) {
-          const rawJSON = await response.json();
-          const fetchedSpotlights = rawJSON.spotlightData
-          if (startData === null){
-            setStart({
-              total: rawJSON.totalSpotlight,
-              streak: rawJSON.totalStreak,
-              friends: rawJSON.friendCount
-            })
-          }
-          if (Object.keys(fetchedSpotlights).length === 0) {
-            setCanPull(false);
-            currentCanPull = false;
+          if (generation !== generationRef.current) return;
+
+          if (response.ok) {
+            const rawJSON = await response.json();
+            if (generation !== generationRef.current) return;
+
+            const fetchedSpotlights = rawJSON?.spotlightData && typeof rawJSON.spotlightData === "object"
+              ? rawJSON.spotlightData
+              : {};
+
+            if (shouldPullStats) {
+              const nextStart = {
+                total: rawJSON?.totalSpotlight ?? 0,
+                streak: rawJSON?.totalStreak ?? 0,
+                friends: rawJSON?.friendCount ?? 0
+              };
+              startDataRef.current = nextStart;
+              setStart(nextStart);
+            }
+
+            if (Object.keys(fetchedSpotlights).length === 0) {
+              currentCanPull = false;
+              if (isRefresh) {
+                currentDatabaseOffset = 0;
+              }
+            } else {
+              updatedSpotlights = {
+                ...updatedSpotlights,
+                ...fetchedSpotlights,
+              };
+              currentDatabaseOffset += 1;
+            }
           } else {
-            updatedSpotlights = {
-              ...updatedSpotlights,
-              ...fetchedSpotlights,
-            };
-            setDatabaseOffset(currentDatabaseOffset + 1);
+            currentCanPull = false;
           }
         } else {
-          setCanPull(false);
           currentCanPull = false;
         }
       }
 
+      if (generation !== generationRef.current) return;
+
       const newItems = [];
       let hitJoinDate = false;
+      const baseNow = Date.now() + 86400000;
 
       for (let i = 0; i < DAYS_PER_LOAD; i++) {
-        const targetDate = new Date(
-          (Date.now() + 86400000) - (currentDaysOffset + i) * 86400000
-        );
+        const targetDate = new Date(baseNow - (currentDaysOffset + i) * 86400000);
         const dateKey = targetDate.toISOString().split("T")[0];
 
         if (dateKey < boundedJoinDateString) {
@@ -193,29 +234,28 @@ export default function MorsumProfile() {
         let postData = null;
 
         if (updatedSpotlights[dateKey]) {
-          // FIX: Access the first post in the list for this date (index [0]), 
-          // then access the image string ([0]) and post object ([2])
           const dailyPosts = updatedSpotlights[dateKey];
-          const firstPost = dailyPosts[0];
+          const firstPost = Array.isArray(dailyPosts) ? dailyPosts[0] : null;
+          const temp = Array.isArray(firstPost) ? firstPost[2] : null;
 
-          imageUri = firstPost[0];
-          const temp = firstPost[2];
-          
-          const timeago = hoursFromNow(temp.createdAt);
-          postData = {
-            meta: `${timeago} hours ago`,
-            heroImage: temp.imgurl,
-            caption: temp.caption,
-            individualData: {
-              flavor: temp.flavor,
-              rating: temp.stars,
-              time: temp.time,
-              quantity: temp.quant,
-            },
-            badges: temp.badges,
-            homemade: temp.homemade,
-            date: temp.date
-          };
+          if (firstPost && temp) {
+            imageUri = firstPost[0];
+            const timeago = hoursFromNow(temp.createdAt);
+            postData = {
+              meta: Number.isNaN(timeago) ? "" : `${timeago} hours ago`,
+              heroImage: temp.imgurl,
+              caption: temp.caption,
+              individualData: {
+                flavor: temp.flavor,
+                rating: temp.stars,
+                time: temp.time,
+                quantity: temp.quant,
+              },
+              badges: temp.badges,
+              homemade: temp.homemade,
+              date: temp.date
+            };
+          }
 
           delete updatedSpotlights[dateKey];
         }
@@ -229,30 +269,45 @@ export default function MorsumProfile() {
         });
       }
 
-      setAvailableSpotlights(updatedSpotlights);
-      setCalendarItems(isRefresh ? newItems : (prev) => [...prev, ...newItems]);
-      setDaysOffset(currentDaysOffset + newItems.length);
+      availableSpotlightsRef.current = updatedSpotlights;
+      databaseOffsetRef.current = currentDatabaseOffset;
+      daysOffsetRef.current = currentDaysOffset + newItems.length;
+      canPullRef.current = currentCanPull;
+
+      setCalendarItems(isRefresh ? newItems : (prev) => {
+        const seen = new Set(prev.map((item) => item.id));
+        return [...prev, ...newItems.filter((item) => !seen.has(item.id))];
+      });
 
       if (hitJoinDate) {
+        hasReachedEndRef.current = true;
         setHasReachedEnd(true);
       } else if (isRefresh) {
+        hasReachedEndRef.current = false;
         setHasReachedEnd(false);
       }
     } catch (error) {
       console.error(error);
     } finally {
-      setIsLoading(false);
-      if (isRefresh) {
-        setRefreshing(false);
+      if (generation === generationRef.current) {
+        isFetchingRef.current = false;
+        setIsLoading(false);
+        if (isRefresh) {
+          setRefreshing(false);
+        }
       }
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadMoreDays(false);
+  }, [loadMoreDays]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
     getURL();
     loadMoreDays(true);
-  }, [JOIN_DATE]);
+  }, [getURL, loadMoreDays]);
 
   const renderHeader = () => (
     <View style={styles.headerContainer}>
@@ -307,24 +362,24 @@ export default function MorsumProfile() {
 
         {/* --- NEW FRIENDS PART --- */}
         <Pressable
-          onPress={()=>{router.push("friendPage")}}
+          onPress={guardPress(() => { router.push("/(tabs)/(profile)/friendPage"); })}
           style={styles.friendsContainer}
         >
           <MaterialIcons name="people-alt" size={16} color={THEME.textSoft || "#E3E7DE"} />
-          <Text style={styles.friendsText}>{startData?.friends} friends</Text>
+          <Text style={styles.friendsText}>{startData?.friends ?? 0} friends</Text>
         </Pressable>
 
       </View>
 
       <View style={styles.statsSection}>
         <View style={styles.statCard}>
-          <Text style={[styles.statNumber, { color: THEME.accent || "#FF8762" }]}>{startData?.total}</Text>
+          <Text style={[styles.statNumber, { color: THEME.accent || "#FF8762" }]}>{startData?.total ?? 0}</Text>
           <Text style={styles.statLabel}>TOTAL SPOTLIGHTS</Text>
         </View>
 
         <View style={styles.statCard}>
           <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-            <Text style={[styles.statNumber, { color: THEME.success || "#a0d68c" }]}>{startData?.streak}</Text>
+            <Text style={[styles.statNumber, { color: THEME.success || "#a0d68c" }]}>{startData?.streak ?? 0}</Text>
             <MaterialIcons name="whatshot" size={24} color={THEME.success || "#a0d68c"} />
           </View>
           <Text style={styles.statLabel}>DAILY STREAK</Text>
@@ -341,18 +396,20 @@ export default function MorsumProfile() {
     if (item.imageUri) {
       return (
         <TouchableOpacity
-          onPress={() => {
-            let temp = item.postData;
-            temp.name = username;
-            temp.avatar = avatarImage;
-            temp.title = "SPOTLIGHT";
+          onPress={guardPress(() => {
+            const temp = {
+              ...(item.postData || {}),
+              name: username,
+              avatar: avatarImage,
+              title: "SPOTLIGHT",
+            };
             router.push({
-              pathname: "individualPost",
+              pathname: "/(tabs)/(profile)/individualPost",
               params: {
                 data: JSON.stringify(temp)
               }
             });
-          }}
+          })}
           style={styles.gridItem}
         >
           <Image source={{ uri: item.imageUri }} style={styles.gridImage} />

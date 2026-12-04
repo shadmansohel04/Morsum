@@ -1,12 +1,13 @@
 import { StyleSheet, View, Text, Pressable, useColorScheme } from "react-native";
 import { Image } from "expo-image";
-import {hoursFromNow} from "../../../../constants/func"
+import { hoursFromNow } from "../../../../constants/func";
 import Entypo from '@expo/vector-icons/Entypo';
 import EvilIcons from '@expo/vector-icons/EvilIcons';
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Badge from "./badge";
 import { useRouter } from "expo-router";
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
 
 const RADII = {
   sm: 8,
@@ -16,15 +17,21 @@ const RADII = {
 };
 
 export default function PostCard({ post }) {
-  const timeago = hoursFromNow(post.createdAt)
-  const [liked, setLiked] = useState(post.liked? true: false)
-  const router = useRouter()
-  const isdark = useColorScheme() === "dark"
-  const THEME = isdark? DARKTHEME: LIGHTTHEME
-  const styles = createStyles(THEME)
+  const timeago = hoursFromNow(post.createdAt);
+  const metaText = Number.isNaN(timeago) ? "" : `${timeago} hours ago`;
+  const [liked, setLiked] = useState(Boolean(post.liked));
+  const router = useRouter();
+  const guardPress = usePressGuard();
+  const isdark = useColorScheme() === "dark";
+  const THEME = isdark ? DARKTHEME : LIGHTTHEME;
+  const styles = createStyles(THEME);
+
+  useEffect(() => {
+    setLiked(Boolean(post.liked));
+  }, [post.liked]);
 
   const postData = {
-    meta: `${timeago} hours ago`,
+    meta: metaText,
     heroImage: post.imgurl,
     caption: post.caption,
     individualData: {
@@ -38,36 +45,42 @@ export default function PostCard({ post }) {
     name: post.username,
     homemade: post.homemade,
     liked: liked
-  }
+  };
 
-  const toggleLike = async() => {
-    const flag = !liked
-    setLiked((prev)=> !prev)
-  }
+  const toggleLike = (e) => {
+    e?.stopPropagation?.();
+    setLiked((prev) => !prev);
+  };
+
+  const openPost = guardPress(() => {
+    router.push({
+      pathname: "/(tabs)/(home)/(post)/individualPost",
+      params: {
+        data: JSON.stringify(postData)
+      }
+    });
+  });
 
   return (
     <Pressable 
       style={styles.postWrap}
-      onPress={()=>{router.push({
-        pathname: "./individualPost",
-        params:{
-          data: JSON.stringify(postData)
-        }
-      })}}
+      onPress={openPost}
     >
       <View style={styles.postHeader}>
-        {post.avatarurl? <Image 
+        {post.avatarurl ? <Image 
           source={{ uri: post.avatarurl }} 
           style={styles.avatar}
           cachePolicy={"memory"}
-        />: (
+        /> : (
           <View style={[styles.avatar, {backgroundColor: "rgba(255, 135, 98, 0.5)"}]}>
-            <Text style={{color: "white", fontSize: 18}}>{post.username[0].toUpperCase()}</Text>
+            <Text style={{color: "white", fontSize: 18}}>
+              {post.username ? post.username[0].toUpperCase() : ""}
+            </Text>
           </View>
         )}
         <View style={{ flex: 1 }}>
           <Text style={styles.userName}>{post.username}</Text>
-          <Text style={styles.meta}>{timeago} hours ago</Text>
+          <Text style={styles.meta}>{metaText}</Text>
         </View>
       </View>
 
@@ -89,7 +102,7 @@ export default function PostCard({ post }) {
             style={[styles.iconStat, {marginRight: 10}]}
             onPress={toggleLike}
           >
-            <Entypo name={liked? "heart": "heart-outlined"} size={24} color={THEME.textSoft}/>
+            <Entypo name={liked ? "heart" : "heart-outlined"} size={24} color={THEME.textSoft}/>
           </Pressable>
 
           <Pressable style={styles.iconStat}>

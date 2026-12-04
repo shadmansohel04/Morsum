@@ -2,13 +2,15 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import Constants from "expo-constants";
 import { LinearGradient } from "expo-linear-gradient";
 import { useFocusEffect, useRouter } from "expo-router";
-import { Skeleton } from "moti/skeleton";
-import { useCallback, useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
-const backendURI = Constants.expoConfig.extra.backendURI
-import { Dimensions } from 'react-native';
+import { Skeleton } from "../../../../components/Skeleton";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Dimensions, Pressable, StyleSheet, Text, useColorScheme, View } from "react-native";
 import { DARKTHEME, LIGHTTHEME } from "../../../../constants/Colors";
-const { width, height } = Dimensions.get('window');
+import { fetchWithTimeout } from "../../../../constants/func";
+import { usePressGuard } from "../../../../hooks/usePressGuard";
+
+const backendURI = Constants.expoConfig?.extra?.backendURI;
+const { height } = Dimensions.get('window');
 
 const RADII = {
   sm: 8,
@@ -29,7 +31,6 @@ function pad2(n) {
   return String(n).padStart(2, "0");
 }
 
-
 function formatRemaining(ms) {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));
   const hours = Math.floor(totalSeconds / 3600);
@@ -38,14 +39,18 @@ function formatRemaining(ms) {
   return `${pad2(hours)} : ${pad2(minutes)} : ${pad2(seconds)}`;
 }
 
-export default function TimerComponent({flag, optional}) {
+export default function TimerComponent({ flag, optional }) {
   const router = useRouter();
+  const guardPress = usePressGuard();
   const [targetMs, setTargetMs] = useState(getNextUtcMidnightMs());
   const [remainingMs, setRemainingMs] = useState(targetMs - Date.now());
-  const [completed, setCompleted] = useState(optional === "true"? true: null);
-  const isdark = useColorScheme() === "dark"
-  const THEME = isdark? DARKTHEME: LIGHTTHEME
-  const styles = createStyles(THEME)
+  const [completed, setCompleted] = useState(optional === "true" ? true : null);
+  const completedRef = useRef(completed);
+  completedRef.current = completed;
+  const isFetchingRef = useRef(false);
+  const isdark = useColorScheme() === "dark";
+  const THEME = isdark ? DARKTHEME : LIGHTTHEME;
+  const styles = createStyles(THEME);
 
   const GRADIENTORANGE = isdark
     ? ["#2A1710", "#1A120E", "#1A120E", "#1A120E"]
@@ -55,29 +60,47 @@ export default function TimerComponent({flag, optional}) {
     ? ["#182e21", "#111b16", "#0E1411", "#080a09"]
     : ["#CDEED8", "#E0F6E8", "#F2FBF5", "#FFFFFF"];
 
-  const refresh = async (force = false) => {
-    try {
-      if (!force && optional === "true") return;
+  const refresh = useCallback(async (force = false) => {
+    if (!force && optional === "true") return;
+    if (isFetchingRef.current) return;
 
+    isFetchingRef.current = true;
+    try {
       const jwt = await AsyncStorage.getItem("jwt");
-      const raw = await fetch(`${backendURI}/Post/getTodayStatus`, {
+      if (!jwt) {
+        if (completedRef.current === null) setCompleted(false);
+        return;
+      }
+
+      const raw = await fetchWithTimeout(`${backendURI}/Post/getTodayStatus`, {
         method: "GET",
         headers: {
           Authorization: jwt
         }
       });
 
+      if (!raw.ok) {
+        if (completedRef.current === null) setCompleted(false);
+        return;
+      }
+
       const response = await raw.json();
-      setCompleted(response.success);
+      setCompleted(Boolean(response?.success));
     } catch (error) {
       console.log("Error fetching status:", error);
+      if (completedRef.current === null) setCompleted(false);
+    } finally {
+      isFetchingRef.current = false;
     }
-  };
+  }, [optional]);
+
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
 
   useFocusEffect(
     useCallback(() => {
       refresh();
-    }, [completed])
+    }, [refresh])
   );
 
   useEffect(() => {
@@ -89,9 +112,9 @@ export default function TimerComponent({flag, optional}) {
         const newTarget = getNextUtcMidnightMs();
         setTargetMs(newTarget);
         setRemainingMs(newTarget - now);
-        
-        setCompleted(null); 
-        refresh(true);
+
+        setCompleted(null);
+        refreshRef.current(true);
       } else {
         setRemainingMs(diff);
       }
@@ -100,12 +123,13 @@ export default function TimerComponent({flag, optional}) {
     return () => clearInterval(interval);
   }, [targetMs]);
 
-  const handlePress = () => {
+  const handlePress = guardPress(() => {
     if (completed === true) {
-      return router.push("/choose");
+      router.push("/(tabs)/(home)/(countdown)/choose");
+      return;
     }
-    return router.push("newupload");
-  };
+    router.push("/(tabs)/(home)/(countdown)/newupload");
+  });
 
   const timeText = formatRemaining(remainingMs);
 
@@ -113,7 +137,7 @@ export default function TimerComponent({flag, optional}) {
     return (
       <View style={styles.spotlight}>
         <Skeleton
-          colorMode="dark"
+          colorMode={isdark ? "dark" : "light"}
           width={"100%"}
           height={140}
           style={{ alignSelf: "center", borderRadius: RADII.lg }}

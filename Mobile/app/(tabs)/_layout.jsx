@@ -14,8 +14,6 @@ export default function TabsLayout() {
   return (
     <>
       <StatusBar
-        translucent
-        backgroundColor="transparent"
         barStyle={isDark ? "light-content" : "dark-content"}
       />
 

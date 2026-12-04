@@ -1,11 +1,10 @@
 import { Image } from "expo-image";
-import * as FileSystem from "expo-file-system/legacy"; // Updated to legacy API to clear the warning
-import * as MediaLibrary from "expo-media-library";
 import { LinearGradient } from "expo-linear-gradient";
 import { useLocalSearchParams, useRouter } from "expo-router";
+import { useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
-  Linking,
   Platform,
   Pressable,
   StyleSheet,
@@ -15,59 +14,40 @@ import {
   View,
 } from "react-native";
 import { DARKTHEME, LIGHTTHEME } from "../../../constants/Colors";
+import { safeBack, saveImageToLibrary } from "../../../constants/func";
+import { usePressGuard } from "../../../hooks/usePressGuard";
 
 export default function ImageFullscreenScreen() {
   const router = useRouter();
+  const guardPress = usePressGuard();
   const params = useLocalSearchParams();
   const imageUri =
     typeof params.imageUri === "string" ? params.imageUri : params.imageUri?.[0] || "";
+
+  const [saving, setSaving] = useState(false);
+  const isSavingRef = useRef(false);
 
   const isDark = useColorScheme() === "dark";
   const THEME = isDark ? DARKTHEME : LIGHTTHEME;
   const styles = createStyles(THEME, isDark);
 
   const handleSave = async () => {
-    if (!imageUri) return;
+    if (isSavingRef.current || !imageUri) return;
+    isSavingRef.current = true;
+    setSaving(true);
 
     try {
-      const { status } = await MediaLibrary.requestPermissionsAsync();
-      if (status !== "granted") {
+      const result = await saveImageToLibrary(imageUri);
+      if (result.ok) {
+        Alert.alert("Saved", "Image saved to your camera roll.");
+      } else if (result.reason === "permission") {
         Alert.alert("Permission needed", "Please allow access to save images.");
-        return;
       }
-
-      const fileName = `good-eats-${Date.now()}.jpg`;
-      const localUri = `${FileSystem.cacheDirectory}${fileName}`;
-
-      let sourceUri = imageUri;
-
-      if (!imageUri.startsWith("file://")) {
-        const downloaded = await FileSystem.downloadAsync(imageUri, localUri);
-        sourceUri = downloaded.uri;
-      }
-
-      await MediaLibrary.saveToLibraryAsync(sourceUri);
-      Alert.alert("Saved", "Image saved to your camera roll.");
-    } catch (error) {
+    } catch {
       Alert.alert("Error", "Could not save the image.");
-    }
-  };
-
-  const handleMessage = async () => {
-    const url = `sms:?body=${encodeURIComponent("Check out this photo from GoodEats")}`;
-    try {
-      await Linking.openURL(url);
-    } catch {
-      Alert.alert("Error", "Could not open Messages.");
-    }
-  };
-
-  const handleEmail = async () => {
-    const url = `mailto:?subject=${encodeURIComponent("GoodEats photo")}&body=${encodeURIComponent("Check out this photo from GoodEats")}`;
-    try {
-      await Linking.openURL(url);
-    } catch {
-      Alert.alert("Error", "Could not open Email.");
+    } finally {
+      isSavingRef.current = false;
+      setSaving(false);
     }
   };
 
@@ -87,17 +67,27 @@ export default function ImageFullscreenScreen() {
 
       <TouchableOpacity
         style={styles.closeButton}
-        onPress={() => router.back()}
+        onPress={guardPress(() => safeBack(router, "/(tabs)/(profile)"))}
         activeOpacity={0.8}
       >
         <Text style={styles.closeText}>←</Text>
       </TouchableOpacity>
 
-      <View style={styles.actions}>
-        <Pressable style={styles.actionButton} onPress={handleSave}>
-          <Text style={styles.actionText}>Save to camera roll</Text>
-        </Pressable>
-      </View>
+      {imageUri ? (
+        <View style={styles.actions}>
+          <Pressable
+            style={[styles.actionButton, saving && { opacity: 0.7 }]}
+            onPress={handleSave}
+            disabled={saving}
+          >
+            {saving ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.actionText}>Save to camera roll</Text>
+            )}
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -114,7 +104,7 @@ function createStyles(THEME, isDark) {
       height: "100%",
     },
     overlay: {
-      ...StyleSheet.absoluteFillObject,
+      ...StyleSheet.absoluteFill,
     },
     closeButton: {
       position: "absolute",

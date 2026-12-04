@@ -7,11 +7,9 @@ export default function StackLayout() {
 
   return (
     <>
-    <StatusBar
-      translucent={true}
-      backgroundColor="transparent"
-      barStyle={colorScheme === "light"? "light-content": "dark-content"} 
-    />
+      <StatusBar
+        barStyle={colorScheme === "dark" ? "light-content" : "dark-content"}
+      />
 
     <Stack
         screenOptions={{

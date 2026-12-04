@@ -3,7 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from "expo-constants";
 import { Image } from 'expo-image';
 import { useRouter } from 'expo-router';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FlatList,
   Pressable,
@@ -14,8 +14,10 @@ import {
   useColorScheme
 } from 'react-native';
 import { DARKTHEME, LIGHTTHEME } from "../../../constants/Colors";
+import { fetchWithTimeout, safeBack } from "../../../constants/func";
+import { usePressGuard } from "../../../hooks/usePressGuard";
 
-const backendURI = Constants.expoConfig.extra.backendURI;
+const backendURI = Constants.expoConfig?.extra?.backendURI;
 
 export default function FriendsPage() {
   const isdark = useColorScheme() === "dark";
@@ -23,15 +25,37 @@ export default function FriendsPage() {
   const styles = createStyles(THEME, isdark);
 
   const router = useRouter();
+  const guardPress = usePressGuard();
   const [activeTab, setActiveTab] = useState('friends');
   const [searchQuery, setSearchQuery] = useState('');
   const [friends, setFriends] = useState([]);
   const [search, setSearch] = useState([]);
+  const [pendingKeys, setPendingKeys] = useState({});
+  const pendingRef = useRef(new Set());
+  const searchSeqRef = useRef(0);
 
-  const start = async () => {
+  const setActionPending = (key, value) => {
+    if (value) {
+      pendingRef.current.add(key);
+    } else {
+      pendingRef.current.delete(key);
+    }
+    setPendingKeys((prev) => {
+      if (value) {
+        return { ...prev, [key]: true };
+      }
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
+
+  const start = useCallback(async () => {
     try {
       const jwt = await AsyncStorage.getItem("jwt");
-      const raw = await fetch(`${backendURI}/account/getFriends`, {
+      if (!jwt) return;
+
+      const raw = await fetchWithTimeout(`${backendURI}/account/getFriends`, {
         headers: {
           "Authorization": jwt
         }
@@ -40,20 +64,26 @@ export default function FriendsPage() {
         return;
       }
       const response = await raw.json();
-      setFriends(response);
+      setFriends(Array.isArray(response) ? response : []);
     } catch (error) {
       console.log(error);
     }
-  };
+  }, []);
 
   useEffect(() => {
     start();
-  }, []);
+  }, [start]);
 
   const handleRequest = async (username) => {
+    const key = `req:${username}`;
+    if (pendingRef.current.has(key)) return;
+    setActionPending(key, true);
+
     try {
       const jwt = await AsyncStorage.getItem("jwt");
-      const raw = await fetch(`${backendURI}/account/friendRequest`, {
+      if (!jwt) return;
+
+      const raw = await fetchWithTimeout(`${backendURI}/account/friendRequest`, {
         method: "POST",
         headers: {
           "Authorization": jwt,
@@ -66,21 +96,26 @@ export default function FriendsPage() {
       if (!raw.ok) {
         return;
       }
-      const response = await raw.json();
-      setSearch((prev) => {
-        return prev.filter((each) => each.username !== username);
-      });
+      await raw.json();
+      setSearch((prev) => prev.filter((each) => each.username !== username));
       start();
-
     } catch (error) {
       console.log(error);
+    } finally {
+      setActionPending(key, false);
     }
   };
 
   const handleDelete = async (friendID) => {
+    const key = `del:${friendID}`;
+    if (pendingRef.current.has(key)) return;
+    setActionPending(key, true);
+
     try {
       const jwt = await AsyncStorage.getItem("jwt");
-      const raw = await fetch(`${backendURI}/account/deleteFriend`, {
+      if (!jwt) return;
+
+      const raw = await fetchWithTimeout(`${backendURI}/account/deleteFriend`, {
         method: "DELETE",
         headers: {
           "Authorization": jwt,
@@ -93,20 +128,25 @@ export default function FriendsPage() {
       if (!raw.ok) {
         return;
       }
-      const response = await raw.json();
-      console.log(response);
-      setFriends((prev) => {
-        return prev.filter((friend) => friend.userid !== friendID);
-      });
+      await raw.json();
+      setFriends((prev) => prev.filter((friend) => friend.userid !== friendID));
     } catch (error) {
       console.log(error);
+    } finally {
+      setActionPending(key, false);
     }
   };
 
   const handleApprove = async (friendID) => {
+    const key = `app:${friendID}`;
+    if (pendingRef.current.has(key)) return;
+    setActionPending(key, true);
+
     try {
       const jwt = await AsyncStorage.getItem("jwt");
-      const raw = await fetch(`${backendURI}/account/acceptFriend`, {
+      if (!jwt) return;
+
+      const raw = await fetchWithTimeout(`${backendURI}/account/acceptFriend`, {
         method: "POST",
         headers: {
           "Authorization": jwt,
@@ -119,9 +159,8 @@ export default function FriendsPage() {
       if (!raw.ok) {
         return;
       }
-      const response = await raw.json();
-      console.log(response);
-      
+      await raw.json();
+
       setFriends((prev) =>
         prev.map((friend) =>
           friend.userid === friendID ? { ...friend, accepted: true } : friend
@@ -129,61 +168,84 @@ export default function FriendsPage() {
       );
     } catch (error) {
       console.log(error);
+    } finally {
+      setActionPending(key, false);
     }
   };
 
-  const searchPeople = async () => {
+  const searchPeople = useCallback(async (query, signal) => {
+    const seq = ++searchSeqRef.current;
     try {
       const jwt = await AsyncStorage.getItem("jwt");
-      const raw = await fetch(`${backendURI}/account/findPeople`, {
+      if (!jwt || signal?.aborted) return;
+
+      const raw = await fetchWithTimeout(`${backendURI}/account/findPeople`, {
         method: "POST",
         headers: {
           "Authorization": jwt,
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-          search: searchQuery
-        })
+          search: query
+        }),
+        signal
       });
-      if (!raw.ok) {
+      if (!raw.ok || signal?.aborted || seq !== searchSeqRef.current) {
         return;
       }
       const response = await raw.json();
-      setSearch(response);
+      if (!signal?.aborted && seq === searchSeqRef.current) {
+        setSearch(Array.isArray(response) ? response : []);
+      }
     } catch (error) {
-      console.log(error);
+      if (error?.name !== "AbortError") {
+        console.log(error);
+      }
     }
-  };
+  }, []);
 
   useEffect(() => {
-    const delayDebounceFn = setTimeout(() => {
-      if (searchQuery.trim() !== '') {
-        searchPeople();
-      } else {
-        setSearch([]);
-      }
-    }, 1000);
+    const trimmed = searchQuery.trim();
+    if (trimmed === '') {
+      searchSeqRef.current += 1;
+      setSearch([]);
+      return;
+    }
 
-    return () => clearTimeout(delayDebounceFn);
-  }, [searchQuery]);
+    const controller = new AbortController();
+    const delayDebounceFn = setTimeout(() => {
+      searchPeople(trimmed, controller.signal);
+    }, 350);
+
+    return () => {
+      clearTimeout(delayDebounceFn);
+      controller.abort();
+    };
+  }, [searchQuery, searchPeople]);
 
   const renderActionButtons = (item) => {
     if (activeTab === 'search') {
+      const busy = Boolean(pendingKeys[`req:${item.username}`]);
       return (
         <Pressable 
           onPress={() => handleRequest(item.username)}
-          style={styles.actionButton}
+          disabled={busy}
+          style={[styles.actionButton, busy && { opacity: 0.5 }]}
         >
           <MaterialIcons name="person-add" size={20} color={THEME.textSoft || (isdark ? "#E3E7DE" : "#666666")} />
         </Pressable>
       );
     }
 
+    const delBusy = Boolean(pendingKeys[`del:${item.userid}`]);
+    const appBusy = Boolean(pendingKeys[`app:${item.userid}`]);
+
     if (item.accepted) {
       return (
         <Pressable 
           onPress={() => handleDelete(item.userid)}
-          style={styles.actionButton}
+          disabled={delBusy}
+          style={[styles.actionButton, delBusy && { opacity: 0.5 }]}
         >
           <MaterialIcons name="person-remove" size={20} color={THEME.textSoft || (isdark ? "#E3E7DE" : "#666666")} />
         </Pressable>
@@ -195,13 +257,15 @@ export default function FriendsPage() {
         <View style={styles.actionButtonRow}>
           <Pressable 
             onPress={() => handleApprove(item.userid)}
-            style={[styles.actionButton, styles.approveButton]}
+            disabled={appBusy || delBusy}
+            style={[styles.actionButton, styles.approveButton, (appBusy || delBusy) && { opacity: 0.5 }]}
           >
             <MaterialIcons name="check" size={20} color={THEME.accent || "#FF8762"} />
           </Pressable>
           <Pressable 
             onPress={() => handleDelete(item.userid)}
-            style={styles.actionButton}
+            disabled={appBusy || delBusy}
+            style={[styles.actionButton, (appBusy || delBusy) && { opacity: 0.5 }]}
           >
             <MaterialIcons name="close" size={20} color={THEME.textSoft || (isdark ? "#E3E7DE" : "#666666")} />
           </Pressable>
@@ -212,7 +276,8 @@ export default function FriendsPage() {
     return (
       <Pressable 
         onPress={() => handleDelete(item.userid)}
-        style={styles.actionButton}
+        disabled={delBusy}
+        style={[styles.actionButton, delBusy && { opacity: 0.5 }]}
       >
         <MaterialIcons name="cancel-schedule-send" size={20} color={THEME.textSoft || (isdark ? "#E3E7DE" : "#666666")} />
       </Pressable>
@@ -249,7 +314,6 @@ export default function FriendsPage() {
         <Text style={styles.usernameText}>{item.username}</Text>
       </View>
       
-      {/* Call the new render function here */}
       {renderActionButtons(item)}
     </View>
   );
@@ -257,7 +321,7 @@ export default function FriendsPage() {
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Pressable onPress={() => router.back()} style={styles.backButton}>
+        <Pressable onPress={guardPress(() => safeBack(router, "/(tabs)/(profile)"))} style={styles.backButton}>
           <MaterialIcons name="arrow-back-ios" size={20} color={THEME.text || "#FFFFFF"} />
         </Pressable>
         <Text style={styles.headerTitle}>Friends</Text>
@@ -300,7 +364,7 @@ export default function FriendsPage() {
 
       <FlatList
         data={activeTab === 'friends' ? friends : search}
-        keyExtractor={(item, index) => index.toString()}
+        keyExtractor={(item, index) => item.userid?.toString() || item.username || index.toString()}
         renderItem={renderUserItem}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={styles.listContent}
